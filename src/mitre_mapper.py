@@ -50,6 +50,22 @@ MITRE_ATTACK_MAP = {
         "severity": "HIGH",
         "description": "Abnormal source IP Shannon entropy indicating highly coordinated distributed flood patterns."
     },
+    "Supervised Core": {
+        "tactic": "Impact",
+        "tactic_id": "TA0040",
+        "technique": "Network Denial of Service",
+        "technique_id": "T1498",
+        "severity": "HIGH",
+        "description": "C2E2 fast-path supervised classifier identified high-confidence DoS/DDoS signature."
+    },
+    "Dynamic Graph/Spline": {
+        "tactic": "Impact",
+        "tactic_id": "TA0040",
+        "technique": "Network Denial of Service",
+        "technique_id": "T1498",
+        "severity": "MEDIUM",
+        "description": "ST3/CT-DGNN reconstruction outlier flagged for secondary inspection."
+    },
     "XGBoost": {
         "tactic": "Impact",
         "tactic_id": "TA0040",

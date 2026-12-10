@@ -15,7 +15,11 @@ def load_config(config_path: str = "config.yaml") -> Dict[str, Any]:
 try:
     CONFIG = load_config()
 except Exception:
-    CONFIG = {}
+    _default_cfg = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config.yaml")
+    try:
+        CONFIG = load_config(_default_cfg)
+    except Exception:
+        CONFIG = {}
 
 
 class SystemProfiler:
