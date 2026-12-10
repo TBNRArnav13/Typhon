@@ -1,0 +1,25 @@
+# Auto-detect text files and normalize line endings on checkin
+* text=auto
+
+# Code and configuration files: LF
+*.py text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.tex text eol=lf
+*.txt text eol=lf
+*.sh text eol=lf
+
+# Windows scripts: CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets
+*.pt binary
+*.pkl binary
+*.pdf binary
+*.png binary
+*.jpg binary
+*.drawio text

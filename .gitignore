@@ -1,0 +1,79 @@
+# ==============================================================================
+# Typhon IDS — Git Ignore Rules
+# ==============================================================================
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+
+# C extensions
+*.obj
+*.o
+*.lib
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+.eggs/
+
+# Virtual Environments
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# Datasets, Flow Records, and PCAPs
+# (Preserve sample verification data while ignoring multi-gigabyte raw datasets)
+Dataset/
+*.pcap
+*.pcapng
+*.csv
+!data/sample_flows.csv
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+
+# Pretrained model weights
+# Allow repository pre-trained weights in models_saved/ (compact ~1.3MB)
+*.pth
+*.h5
+*.ckpt
+*.onnx
+!models_saved/*.pt
+!models_saved/*.pkl
+
+# Run logs & temporary outputs
+outputs/logs/
+outputs/predictions/
+outputs/run_*/
+
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+
+# IDE & Editor artifacts
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+.project
+.pydevproject
+*.bkp
+*.dtmp
+.*.drawio.*
+
+
+# Operating System files
+.DS_Store
+Thumbs.db
+Desktop.ini
+ehthumbs.db

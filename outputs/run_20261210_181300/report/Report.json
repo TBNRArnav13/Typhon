@@ -1,0 +1,59 @@
+{
+  "timestamp": "2026-12-10 18:13:00",
+  "input_file": "data/sample_flows.csv",
+  "verdict": "MALICIOUS",
+  "total_flows": 200,
+  "metrics": {
+    "dos_count": 104,
+    "critical_anomaly_count": 0,
+    "suspicious_anomaly_count": 0,
+    "benign_count": 96,
+    "total_threats": 104
+  },
+  "concept_drift": {
+    "drift_detected": false,
+    "js_divergence": 0.04359611270466374,
+    "severity": "NONE",
+    "js_scores_by_feature": {
+      "flow duration": 0.03935554201927717,
+      "total fwd packets": 1.2967661312321334e-05,
+      "total backward packets": 4.443774913506329e-05,
+      "total length of fwd packets": 8.943682766653815e-06,
+      "total length of bwd packets": 2.5456287271840666e-05,
+      "fwd packet length max": 0.061025381996336614,
+      "fwd packet length min": 0.25403436432285925,
+      "fwd packet length mean": 0.22734549975144724,
+      "fwd packet length std": 0.02072711361761366,
+      "bwd packet length max": 0.03563070497878609,
+      "bwd packet length min": 0.04360260177246686,
+      "bwd packet length mean": 0.10395522436319835,
+      "bwd packet length std": 0.0559250186667286,
+      "flow bytes/s": 0.15734705194405732,
+      "flow packets/s": 0.16358895622796527,
+      "flow iat mean": 0.017689165744241717,
+      "flow iat std": 0.015019540239001167,
+      "flow iat max": 0.02567038523156378,
+      "flow iat min": 0.011219580281113094,
+      "fwd iat total": 0.03678712199673202,
+      "fwd iat mean": 0.02010522232717504,
+      "fwd iat std": 0.019952269086238553,
+      "fwd iat max": 0.023815877114341643,
+      "fwd iat min": 0.013299555783022533,
+      "bwd iat total": 0.03539500681231854,
+      "bwd iat mean": 0.013234732747142207,
+      "bwd iat std": 0.020370687120212554,
+      "bwd iat max": 0.017309268560290518,
+      "bwd iat min": 0.006150711802226351,
+      "fwd psh flags": 2.3329367061521796e-05,
+      "bwd psh flags": 0.0,
+      "fwd urg flags": 0.0,
+      "bwd urg flags": 0.0
+    }
+  },
+  "models_loaded": {
+    "ct_dgnn": "Continuous-Time Dynamic Graph Neural Network",
+    "st3": "Spatio-Temporal Tensor-Transformer",
+    "xgb": "Supervised XGBoost Detector",
+    "rl_fusion": "Neuro-Symbolic Reinforcement Learning Fusion"
+  }
+}

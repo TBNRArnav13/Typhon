@@ -54,47 +54,45 @@ def make_sequences(data: np.ndarray, seq_len: int = 10) -> np.ndarray:
 
 def extract_rl_states(xgb_probs: np.ndarray, st3_scores: np.ndarray, 
                       scaled_features: np.ndarray, df: pd.DataFrame, 
-                      js_drift: float) -> np.ndarray:
+                      js_drift: float, graph_features: Optional[np.ndarray] = None) -> np.ndarray:
     """
-    Constructs the 6-dimensional state vector S for the DQN RL-Fusion agent.
-    S = [p_xgb, e_st3, H_entropy, V_flow, L_system, delta_drift]
+    Constructs the 7-dimensional state vector S for the DQN RL-Fusion agent.
+    S = [p_xgb, e_st3, H_entropy, V_flow, L_system, delta_drift, g_ctdgnn]
     """
     N = len(xgb_probs)
-    states = []
     
-    # Pre-extract flow packets/s column to optimize speed
     col_name = "flow packets/s"
     if col_name in df.columns:
-        flow_packets = df[col_name].values
+        flow_packets = df[col_name].values.astype(np.float32)
     else:
-        # Fallback to feature index if raw column missing (flow packets/s is index 14)
-        flow_packets = scaled_features[:, 14] if scaled_features.shape[1] > 14 else np.zeros(N)
+        flow_packets = scaled_features[:, 14].astype(np.float32) if scaled_features.shape[1] > 14 else np.zeros(N, dtype=np.float32)
         
-    for i in range(N):
-        p_xgb = float(xgb_probs[i])
-        e_st3 = float(st3_scores[i])
+    # 1. Feature Entropy (vectorized)
+    feats = np.abs(scaled_features).astype(np.float32) + 1e-9
+    p = feats / np.sum(feats, axis=1, keepdims=True)
+    h_entropy = -np.sum(p * np.log2(p), axis=1)
+    
+    # 2. Flow Velocity & System Load
+    v_flow = np.log1p(np.abs(flow_packets))
+    l_system = np.clip(np.abs(flow_packets) / 10000.0, 0.0, 1.0)
+    delta_drift = np.full(N, float(js_drift), dtype=np.float32)
+    
+    # 3. CT-DGNN continuous-time graph embedding L2 energy
+    if graph_features is not None and len(graph_features) == N:
+        g_ctdgnn = np.linalg.norm(graph_features, axis=1).astype(np.float32)
+    else:
+        g_ctdgnn = np.zeros(N, dtype=np.float32)
         
-        # 1. Feature Entropy
-        feats = np.abs(scaled_features[i])
-        p = (feats + 1e-9) / (feats.sum() + 1e-9)
-        h_entropy = float(-np.sum(p * np.log2(p)))
-        
-        # Autoencoder score
-        e_st3 = float(st3_scores[i])
-        
-        # 2. Flow Velocity
-        v_flow = float(np.log1p(np.abs(flow_packets[i])))
-        
-        # 3. System traffic load proxy (dynamic traffic load/rate pressure signal)
-        l_system = float(np.clip(np.abs(flow_packets[i]) / 10000.0, 0.0, 1.0))
-        
-        # 4. Drift metric
-        delta_drift = float(js_drift)
-        
-        state = [p_xgb, e_st3, h_entropy, v_flow, l_system, delta_drift]
-        states.append(state)
-        
-    return np.array(states, dtype=np.float32)
+    states = np.column_stack([
+        xgb_probs.astype(np.float32),
+        st3_scores.astype(np.float32),
+        h_entropy.astype(np.float32),
+        v_flow.astype(np.float32),
+        l_system.astype(np.float32),
+        delta_drift,
+        g_ctdgnn
+    ])
+    return states.astype(np.float32)
 
 
 def apply_symbolic_overrides(df: pd.DataFrame, predictions: List[str], reasons: List[str]) -> Tuple[List[str], int]:
@@ -114,10 +112,15 @@ def apply_symbolic_overrides(df: pd.DataFrame, predictions: List[str], reasons: 
             # Rule 1: Clear local multicast DNS (port 5353)
             is_mdns = False
             if has_ports:
-                sport = int(df.iloc[i]["src_port"])
-                dport = int(df.iloc[i]["dst_port"])
-                if sport == 5353 or dport == 5353:
-                    is_mdns = True
+                raw_sport = df.iloc[i]["src_port"]
+                raw_dport = df.iloc[i]["dst_port"]
+                try:
+                    sport = int(float(raw_sport)) if pd.notna(raw_sport) else -1
+                    dport = int(float(raw_dport)) if pd.notna(raw_dport) else -1
+                    if sport == 5353 or dport == 5353:
+                        is_mdns = True
+                except (ValueError, TypeError):
+                    pass
                     
             # Rule 2: Clear local broadcast/multicast target subnets
             is_local = False
@@ -214,8 +217,11 @@ class TyphonPipeline:
         self.rl_agent = RLFusionAgent(config=self.config, device=self.device.type).to(self.device)
         rl_path = os.path.join(self.models_dir, "rl_qnet.pt")
         if os.path.exists(rl_path):
-            self.rl_agent.q_net.load_state_dict(torch.load(rl_path, map_location=self.device))
-            self.rl_agent.update_target_network()
+            try:
+                self.rl_agent.q_net.load_state_dict(torch.load(rl_path, map_location=self.device))
+                self.rl_agent.update_target_network()
+            except RuntimeError as e:
+                logger.warning(f"Incompatible rl_qnet.pt checkpoint ({e}); using freshly initialized QNetwork.")
             
         logger.info("Pipeline loaded and ready.")
         return True
@@ -397,9 +403,25 @@ class TyphonPipeline:
         st3_scores = np.array(st3_scores)
         xgb_probs = self.xgb.predict_proba(X_comb_slice)
         
-        # State vector representation
+        # Extract CT-DGNN embeddings for 7D RL state
+        self.ct_dgnn.reset_states()
+        src_tr = [str(x) for x in df_slice.get("src_ip", np.arange(len(df_slice)))]
+        dst_tr = [str(x) for x in df_slice.get("dst_ip", np.arange(len(df_slice)) + 10)]
+        ts_tr = df_slice.get("timestamp", np.linspace(0, len(df_slice) * 0.1, len(df_slice)))
+        if isinstance(ts_tr, pd.Series):
+            ts_tr = ts_tr.values
+        graph_tr = []
+        X_comb_t = torch.tensor(X_comb_slice, dtype=torch.float32, device=self.device)
+        with torch.no_grad():
+            for i in range(0, len(df_slice), 1000):
+                end_i = min(i + 1000, len(df_slice))
+                g_out = self.ct_dgnn(src_tr[i:end_i], dst_tr[i:end_i], ts_tr[i:end_i], X_comb_t[i:end_i])
+                graph_tr.extend(g_out.cpu().numpy())
+        graph_tr = np.array(graph_tr)
+        
+        # State vector representation (7D)
         js_drift = 0.0 # training baseline has 0 drift
-        states = extract_rl_states(xgb_probs, st3_scores, X_comb_slice, df_slice, js_drift)
+        states = extract_rl_states(xgb_probs, st3_scores, X_comb_slice, df_slice, js_drift, graph_features=graph_tr)
         
         # Train DQN Agent over experiences
         episodes = 15
@@ -510,8 +532,8 @@ class TyphonPipeline:
                 graph_features.extend(g_out.cpu().numpy())
         graph_features = np.array(graph_features)
         
-        # 5. Neuro-Symbolic Reinforcement Learning Fusion Decision Loop
-        states = extract_rl_states(xgb_probs, st3_scores, X_scaled, df_raw, js_drift)
+        # 5. Neuro-Symbolic Reinforcement Learning Fusion Decision Loop (7D state)
+        states = extract_rl_states(xgb_probs, st3_scores, X_scaled, df_raw, js_drift, graph_features=graph_features)
         
         final_preds = []
         reasons = []
@@ -646,7 +668,18 @@ class TyphonPipeline:
         st3_scores = np.array(st3_scores)
         
         xgb_probs = self.xgb.predict_proba(X_scaled)
-        states = extract_rl_states(xgb_probs, st3_scores, X_scaled, df_test, 0.0)
+        self.ct_dgnn.eval()
+        self.ct_dgnn.reset_states()
+        src_ab = [str(x) for x in df_test.get("src_ip", np.arange(len(df_test)))]
+        dst_ab = [str(x) for x in df_test.get("dst_ip", np.arange(len(df_test)) + 10)]
+        ts_ab = np.linspace(0, len(df_test) * 0.1, len(df_test))
+        graph_ab = []
+        X_ab_t = torch.tensor(X_scaled, dtype=torch.float32, device=self.device)
+        with torch.no_grad():
+            for i in range(0, len(df_test), 1000):
+                end_i = min(i + 1000, len(df_test))
+                graph_ab.extend(self.ct_dgnn(src_ab[i:end_i], dst_ab[i:end_i], ts_ab[i:end_i], X_ab_t[i:end_i]).cpu().numpy())
+        states = extract_rl_states(xgb_probs, st3_scores, X_scaled, df_test, 0.0, graph_features=np.array(graph_ab))
         
         print("\n" + "="*80)
         print(f"{'Ablation Test Layer':<35} | {'Accuracy':<10} | {'Recall':<10} | {'FPR':<10}")

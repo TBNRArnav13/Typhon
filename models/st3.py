@@ -271,5 +271,5 @@ class EVTDetector:
             logger.warning(f"GPD fit failed: {e}. Sigma-fallback threshold: {self.threshold:.5f}")
 
     def predict_anomaly(self, error: float) -> Tuple[bool, float]:
-        is_anomaly = error > self.threshold
-        return is_anomaly, error / max(self.threshold, 1e-9)
+        is_anomaly = bool(error > self.threshold)
+        return is_anomaly, float(error / max(self.threshold, 1e-9))
