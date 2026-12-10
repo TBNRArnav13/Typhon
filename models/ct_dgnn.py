@@ -9,8 +9,9 @@ class LTCCell(nn.Module):
     Liquid Time-Constant (LTC) ODE Cell.
     
     Solves the continuous-time dynamics:
-        dh/dt = -h/tau + f(h, x)
-    using stable Euler discretization and log-stabilized time deltas.
+        tau(h, x) * dh/dt = -h + f(h, x)
+    via the exact analytical exponential integrator for piecewise-constant
+    tau and f over interval dt >= 0, guaranteeing unconditional boundedness in [-1, 1].
     """
     def __init__(self, node_dim: int, input_dim: int, hidden_dim: int):
         super().__init__()
@@ -26,18 +27,14 @@ class LTCCell(nn.Module):
         # tau must be strictly positive. Softplus + epsilon prevents divide-by-zero
         tau = torch.nn.functional.softplus(self.w_tau(combined)) + 1e-4
         
-        # Derivative transition bound by tanh
+        # Target equilibrium state bound in [-1, 1] by tanh
         f_val = torch.tanh(self.w_f(combined))
         
-        # Stabilize long intervals via log-scaling to prevent Euler discretization explosion
-        dt_eff = torch.log1p(torch.tensor(dt, dtype=torch.float32, device=h_prev.device))
-        
-        # Solve ODE step: dh/dt = -h/tau + f
-        dh_dt = -h_prev / tau + f_val
-        h_new = h_prev + dt_eff * dh_dt
-        
-        # Stability clamping
-        return torch.clamp(h_new, -10.0, 10.0)
+        # Exact exponential integrator: h(t+dt) = h(t)*exp(-dt/tau) + (1 - exp(-dt/tau))*f
+        dt_t = torch.clamp(torch.tensor(dt, dtype=torch.float32, device=h_prev.device), min=0.0)
+        decay = torch.exp(-dt_t / tau)
+        h_new = h_prev * decay + (1.0 - decay) * f_val
+        return h_new
 
 
 class CT_DGNN(nn.Module):
@@ -126,20 +123,22 @@ class CT_DGNN(nn.Module):
         dst_node_idx = self._get_node_indices(sorted_dst)
         
         updated_flow_features = []
+        chunk_states: Dict[int, torch.Tensor] = {}
+        chunk_times: Dict[int, float] = {}
         
-        # Causally propagate continuous-time messages
+        # Causally propagate continuous-time messages without in-place autograd overwrites
         for i in range(len(sorted_indices)):
-            u = src_node_idx[i]
-            v = dst_node_idx[i]
+            u = int(src_node_idx[i].item())
+            v = int(dst_node_idx[i].item())
             t = float(sorted_times[i])
             x_e = sorted_edges[i]
             
-            # Retrieve node representations
-            h_u = self.node_states[u]
-            h_v = self.node_states[v]
+            # Retrieve detached node representations (clone prevents in-place version bump on self.node_states)
+            h_u = chunk_states[u] if u in chunk_states else self.node_states[u].clone()
+            h_v = chunk_states[v] if v in chunk_states else self.node_states[v].clone()
             
-            t_last_u = float(self.last_update_times[u])
-            t_last_v = float(self.last_update_times[v])
+            t_last_u = chunk_times.get(u, float(self.last_update_times[u]))
+            t_last_v = chunk_times.get(v, float(self.last_update_times[v]))
             
             # Determine continuous time gap
             dt_u = max(t - t_last_u, 0.0)
@@ -149,15 +148,23 @@ class CT_DGNN(nn.Module):
             h_u_new = self.ltc_cell(h_u, x_e, dt_u)
             h_v_new = self.ltc_cell(h_v, x_e, dt_v)
             
-            # Write back node context
-            self.node_states[u] = h_u_new
-            self.node_states[v] = h_v_new
-            self.last_update_times[u] = t
-            self.last_update_times[v] = t
+            # Update local chunk context
+            chunk_states[u] = h_u_new
+            chunk_states[v] = h_v_new
+            chunk_times[u] = t
+            chunk_times[v] = t
             
             # Fuse updated context with raw flow features
             z_e = self.edge_projector(torch.cat([h_u_new, h_v_new, x_e], dim=0))
             updated_flow_features.append(z_e)
+            
+        # Persist detached states back to persistent memory buffer
+        if chunk_states:
+            idxs = torch.tensor(list(chunk_states.keys()), dtype=torch.long, device=self.device)
+            vals = torch.stack([chunk_states[k].detach() for k in chunk_states.keys()], dim=0)
+            self.node_states[idxs] = vals
+            t_vals = torch.tensor([chunk_times[k] for k in chunk_states.keys()], dtype=self.last_update_times.dtype, device=self.device)
+            self.last_update_times[idxs] = t_vals
             
         updated_flow_features = torch.stack(updated_flow_features, dim=0)
         # Restore original order of the mini-batch to correspond to caller's alignment

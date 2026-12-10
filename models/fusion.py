@@ -99,24 +99,24 @@ class RLFusionAgent:
     
     Uses Deep Q-Learning to dynamically balance supervised signatures and unsupervised anomalies.
     
-    6D State Representation:
-        S = [p_xgb, e_st3, H_entropy, V_flow, L_system, delta_drift]
+    7D State Representation:
+        S = [p_xgb, e_st3, H_entropy, V_flow, L_system, delta_drift, g_ctdgnn]
         
     4 Actions:
         A0: Trust XGBoost
         A1: Trust ST3
         A2: OR Fusion (Flag if EITHER model flags) - High Sensitivity
-        A3: AND Fusion (Flag only if BOTH models flag) - Low False Positive
+        A3: High-Precision Consensus (Suppress doubtful p_xgb < 0.9 unless ST3 also flags)
     """
     def __init__(self, config: Dict[str, Any], device: str = "cpu"):
         self.config = config
         self.device = torch.device(device)
         rl_cfg = config.get("rl_fusion", {})
         
-        self.state_dim = rl_cfg.get("state_dim", 6)
+        self.state_dim = rl_cfg.get("state_dim", 7)
         self.n_actions = rl_cfg.get("n_actions", 4)
         self.learning_rate = rl_cfg.get("learning_rate", 0.0005)
-        self.gamma = rl_cfg.get("gamma", 0.99)
+        self.gamma = rl_cfg.get("gamma", 0.0)
         self.batch_size = rl_cfg.get("batch_size", 64)
         
         # Q-Network & Target Q-Network setup
@@ -190,53 +190,48 @@ class RLFusionAgent:
 
     def get_fusion_decision(self, action: int, xgb_prob: float, st3_score: float, st3_thresh: float) -> int:
         """
-        Neuro-symbolic decision fusion.
+        Neuro-symbolic contextual bandit decision fusion with 4 distinct actions:
         
         A0: Supervised Core Baseline (Trust XGBoost)
-        A1: Unsupervised Anomaly Heavy (ST3 Anomaly override)
+        A1: Unsupervised Anomaly Priority (Trust ST3 at EVT threshold)
         A2: OR Fusion (High Sensitivity -- Flag if EITHER flags)
-        A3: AND Fusion (High Precision -- Flag only if BOTH flag)
+        A3: High-Precision Consensus (Suppress doubtful p_xgb < 0.9 unless ST3 also flags)
         """
         xgb_flag = int(xgb_prob > 0.5)
-        st3_flag = int(st3_score > st3_thresh * 0.7)
+        st3_flag = int(st3_score > st3_thresh)
         
-        # High-confidence supervised detections are preserved
-        if xgb_prob > 0.5:
-            if action == 3 and not st3_flag and xgb_prob < 0.9:
-                return 0  # High-precision suppression of doubtful signature matches
-            return 1
-            
-        # Low-confidence / ambiguous flows (p_xgb <= 0.5):
-        # ST3 structural anomaly score upgrades the verdict to Attack
-        if st3_flag:
-            return 1
-            
-        return 0
+        if action == 0:
+            return xgb_flag
+        elif action == 1:
+            return st3_flag
+        elif action == 2:
+            return int(xgb_flag or st3_flag)
+        else:
+            if xgb_prob > 0.9:
+                return 1
+            return int(xgb_flag and st3_flag)
 
     def compute_asymmetric_reward(self, prediction: int, true_label: int, xgb_prob: float = 0.5, st3_score: float = 0.0, st3_thresh: float = 1.0) -> float:
         """
-        Calculates asymmetric recall-maximizing reward with zero-day incentive.
+        Calculates balanced asymmetric contextual bandit reward:
         
-        - TP (Correct Attack): +15.0 (+25.0 if zero-day discovery bonus)
+        - TP (Correct Attack): +10.0 (+25.0 if zero-day discovery bonus)
         - TN (Correct Benign): +5.0
-        - FN (Missed Attack): -150.0 (Severe penalty for security breach)
-        - FP (False Alarm): -20.0 (Moderate penalty for warning overhead)
+        - FN (Missed Attack): -50.0
+        - FP (False Alarm): -25.0
         """
         if prediction == true_label:
             if true_label == 1:
-                # Zero-day discovery bonus: XGBoost was uncertain (p_xgb < 0.7) but ST3 caught it
                 if xgb_prob < 0.7 and st3_score > st3_thresh:
                     return 25.0
-                return 15.0
+                return 10.0
             return 5.0
             
         if true_label == 1 and prediction == 0:
-            # False Negative (Unacceptable attack leak)
-            return -150.0
+            return -50.0
             
         if true_label == 0 and prediction == 1:
-            # False Positive (Transient warning overhead)
-            return -20.0
+            return -25.0
             
         return 0.0
 
